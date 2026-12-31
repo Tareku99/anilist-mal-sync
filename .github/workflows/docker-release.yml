@@ -5,6 +5,8 @@ on:
   pull_request:
   push:
     branches: [main]
+    # PRs already validate workflow and test changes. Keep them out of the production queue.
+    paths-ignore: ['**.md', 'docs/**', '.github/**', 'tests/**']
     tags: ['v*']
   workflow_dispatch:
 
@@ -20,50 +22,99 @@ jobs:
     name: test
     runs-on: ubuntu-24.04
     outputs:
-      source_sha: ${{ steps.source.outputs.source-sha }}
+      source_sha: ${{ github.sha }}
+      docs: ${{ steps.scope.outputs.docs }}
+      image_changed: ${{ steps.image.outputs.changed }}
     steps:
       - name: Check out application source
-        id: source
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         uses: Tareku99/.github/.github/actions/checkout-source@f2fcda8ad45bc154323d5e247eb680977953e576
 
+      - name: Check out branch history for change detection
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Keep the required test check on documentation PRs. Count both sides of renames.
+      - name: Check pull request inputs
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files=$(git diff --no-renames --name-only "$BASE...$HEAD_SHA" -- . ':!*.md' ':!docs/**')
+          if [[ -z "$files" ]]; then
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "Documentation only. Skipping application checks." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Keep this list aligned with COPY instructions in the Dockerfile.
+      - name: Detect production image inputs
+        id: image
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$BEFORE" =~ ^0+$ ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            files=$(git diff --no-renames --name-only "$BEFORE" HEAD -- Dockerfile .dockerignore pyproject.toml src/ config.example.yaml ':!*.md')
+            if [[ -n "$files" ]]; then
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - name: Set up Python
+        if: steps.scope.outputs.docs != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
       - name: Install dependencies
+        if: steps.scope.outputs.docs != 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
       - name: Run tests
+        if: steps.scope.outputs.docs != 'true'
         id: test
         run: pytest tests/ -v --junitxml=test-results.xml
 
       - name: Add test summary
-        if: always()
+        if: always() && steps.scope.outputs.docs != 'true'
         uses: Tareku99/.github/.github/actions/ci-summary@f2fcda8ad45bc154323d5e247eb680977953e576
         with:
           test-outcome: ${{ steps.test.outcome }}
-          source-sha: ${{ steps.source.outputs.source-sha }}
+          source-sha: ${{ github.sha }}
           source-ref: ${{ github.head_ref || github.ref_name }}
           junit: test-results.xml
 
+  # A skipped reusable workflow can omit the required nested check.
+  # Keep its exact status name and use the same pinned build action.
   build:
-    name: build
+    name: build / build
     needs: test
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-    uses: Tareku99/.github/.github/workflows/docker-build.yml@f2fcda8ad45bc154323d5e247eb680977953e576
-    with:
-      image: ghcr.io/tareku99/anilist-mal-sync
-      source_image: local-build:ci-${{ github.run_id }}-${{ github.run_attempt }}
+    if: github.event_name == 'pull_request' && needs.test.outputs.docs != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: Tareku99/.github/.github/actions/docker-release@04dd88f13b5c0b4a07d66ddd6da00522509abb52
+        with:
+          image: ghcr.io/tareku99/anilist-mal-sync
+          source_image: local-build:ci-${{ github.run_id }}-${{ github.run_attempt }}
+          publish: "false"
 
   publish:
     name: publish
     needs: test
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: >-
+      (github.event_name == 'push' && (github.ref_type == 'tag' || needs.test.outputs.image_changed == 'true')) || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       packages: write
@@ -93,7 +144,7 @@ jobs:
   summary:
     name: Workflow summary
     needs: [test, build, publish, version-tag]
-    if: always()
+    if: always() && needs.test.outputs.docs != 'true'
     runs-on: ubuntu-24.04
     permissions: {}
     steps:

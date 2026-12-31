@@ -149,7 +149,7 @@ Set the Compose service image to `anilist-mal-sync:local` and run `docker compos
 
 ## Image releases
 
-Pull requests run tests and build the image without publishing. Each push or merge to `main` publishes `:latest`, `:main`, and a `:sha-<commit>` tag to GHCR.
+Pull requests run tests and build without publishing. Markdown and documentation alone skip the application checks. On `main`, changes to `Dockerfile`, `.dockerignore`, `pyproject.toml`, `src/` or `config.example.yaml` (excluding Markdown) trigger publishing. The workflow publishes `:latest`, `:main`, and a `:sha-<commit>` tag to GHCR.
 
 To publish a beta, open **Actions → Docker Release → Run workflow** and select a branch other than `main`. The selected branch needs the updated workflow. The image is published as `:beta` and `:beta-<commit>`.
 
