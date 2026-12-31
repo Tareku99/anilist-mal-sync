@@ -5,7 +5,8 @@ on:
   pull_request:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**']
+    # PRs already validate workflow and test changes. Keep them out of the production queue.
+    paths-ignore: ['**.md', 'docs/**', '.github/**', 'tests/**']
     tags: ['v*']
   workflow_dispatch:
 
